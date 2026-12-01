@@ -226,3 +226,11 @@ coverage/
 !.env.example
 gha-creds-*.json
 .firebase/
+
+!.env.sample
+!.env.template
+credentials.json
+service-account.json
+id_rsa
+id_ed25519
+private.pem
