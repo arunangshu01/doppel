@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_serializer, model_validator
 
 
-TYPES = {"uuid", "person", "email", "date", "datetime", "money", "int", "float", "bool", "enum", "sentence", "word", "ref"}
+TYPES = {"uuid", "person", "email", "date", "datetime", "money", "int", "float", "bool", "enum", "sentence", "word", "phone", "url", "ref"}
 NAME = r"[a-z][a-z0-9_]{0,47}"
 REFERENCE = re.compile(rf"ref\(({NAME})\.({NAME})\)")
 RESERVED = {"api", "docs", "redoc", "openapi", "health", "schema", "templates", "playgrounds", "demo"}

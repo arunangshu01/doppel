@@ -29,6 +29,23 @@ async function request(url, options, client) {
   return body;
 }
 
+const TS_TYPES = { uuid: 'string', person: 'string', email: 'string', date: 'string', datetime: 'string', sentence: 'string', word: 'string', phone: 'string', url: 'string', int: 'number', float: 'number', money: 'number', bool: 'boolean' };
+
+function typescriptInterfaces(schema) {
+  const pascal = (name) => name.split('_').map((part) => part[0].toUpperCase() + part.slice(1)).join('');
+  const fieldType = (spec) => {
+    const normalized = typeof spec === 'string'
+      ? (() => { const ref = /^ref\([a-z][a-z0-9_]{0,47}\.[a-z][a-z0-9_]{0,47}\)$/.exec(spec); return ref ? { type: 'ref' } : { type: spec }; })()
+      : spec;
+    if (normalized.type === 'enum') return normalized.values.map((value) => JSON.stringify(value)).join(' | ');
+    if (normalized.type === 'ref') return 'string';
+    return TS_TYPES[normalized.type] || 'unknown';
+  };
+  return Object.entries(schema.resources).map(([name, resource]) =>
+    `export interface ${pascal(name)} {\n${Object.entries(resource.fields).map(([field, spec]) => `  ${field}: ${fieldType(spec)};`).join('\n')}\n}`
+  ).join('\n\n');
+}
+
 function schemaStats(editor) {
   try {
     const schema = JSON.parse(editor);
@@ -272,6 +289,17 @@ export default function App({ apiBase = '/doppel/api/v1' }) {
     }
   }
 
+  async function copyTypescript() {
+    try {
+      const schema = mode === 'demo' ? demo?.schema : JSON.parse(published ?? editor);
+      if (!schema?.resources) throw new Error('No dataset schema is available yet.');
+      await navigator.clipboard.writeText(typescriptInterfaces(schema));
+      setNotice('TypeScript interfaces copied');
+    } catch (err) {
+      setError(err.message || 'Clipboard unavailable. Download the schema instead.');
+    }
+  }
+
   function downloadSchema() {
     const blob = new Blob([editor], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -303,7 +331,7 @@ export default function App({ apiBase = '/doppel/api/v1' }) {
           <div className="breadcrumbs">Workspace <span>/</span> <strong>API playground</strong></div>
           <section className="intro"><div><p className="eyebrow">SCHEMA IN. API OUT.</p><h1>Your backend stand-in.</h1><p>Build against real-looking data. Ship before the backend is ready.</p></div><span className="environment"><span className="connection-dot connected" />{mode === 'demo' ? 'Public demo' : 'Isolated playground'}</span></section>
           <div className="workflow-strip"><span><b>01</b> Define a schema</span><span className="workflow-arrow" aria-hidden="true">→</span><span><b>02</b> Generate seeded data</span><span className="workflow-arrow" aria-hidden="true">→</span><span><b>03</b> Build with your API</span><span className="workflow-note">No database. No setup.</span></div>
-          <div className="mode-toolbar"><button type="button" disabled={!demo || busy} aria-pressed={mode === 'demo'} onClick={() => { showManifest(demo, 'demo'); setError(''); }}>Public demo</button><button type="button" disabled={!session || busy} aria-pressed={mode === 'visitor'} onClick={() => { showManifest(session, 'visitor'); setError(''); }}>My playground</button><button type="button" disabled={!editor || busy} onClick={downloadSchema}>Download schema</button><label className="schema-import">Import schema<input className="sr-only" type="file" accept=".json,application/json" disabled={busy} onChange={importSchema} /></label></div>
+          <div className="mode-toolbar"><button type="button" disabled={!demo || busy} aria-pressed={mode === 'demo'} onClick={() => { showManifest(demo, 'demo'); setError(''); }}>Public demo</button><button type="button" disabled={!session || busy} aria-pressed={mode === 'visitor'} onClick={() => { showManifest(session, 'visitor'); setError(''); }}>My playground</button><button type="button" disabled={!editor || busy} onClick={downloadSchema}>Download schema</button><button type="button" disabled={!resources.length || busy} onClick={copyTypescript}>Copy TypeScript</button><label className="schema-import">Import schema<input className="sr-only" type="file" accept=".json,application/json" disabled={busy} onChange={importSchema} /></label></div>
           <p className="session-warning">{mode === 'demo' ? 'Public demo is read-only. Generate API creates your isolated playground (up to 20,000 cells).' : `Unlisted access link. Expires by ${session ? new Date(session.expires_at).toLocaleTimeString() : 'server restart'}, possibly earlier on server restart or deployment.`} Save your schema. Never enter sensitive data.</p>
           {error && <div role="alert" className="error"><strong>Something needs attention</strong><span>{error}</span></div>}
           <nav className="workspace-jumps" aria-label="Workspace sections"><a href="#schema-editor" aria-label="Jump to schema editor">Schema editor</a><a href="#response-explorer" aria-label="Jump to response explorer">Response explorer</a></nav>
@@ -334,11 +362,11 @@ export default function App({ apiBase = '/doppel/api/v1' }) {
                   {sample?.data.length === 0 && <p className="loading-message">No rows returned. Reset the query to inspect the full dataset.</p>}
                   {sample && (view === 'json' ? <pre className="json-response" aria-label="JSON response" tabIndex="0">{JSON.stringify(sample, null, 2)}</pre> : <div className="table-scroll" role="region" aria-label={`${active} response table`} tabIndex="0"><table><caption className="sr-only">Sample rows from {active}</caption><thead><tr><th scope="col" className="row-number">#</th>{Object.keys(sample.data[0] || {}).map((field) => <th scope="col" key={field}>{field}</th>)}</tr></thead><tbody>{sample.data.map((row, index) => <tr key={row.id}><td className="row-number">{index + 1}</td>{Object.entries(row).map(([field, value]) => <td key={field} title={String(value)}>{String(value)}</td>)}</tr>)}</tbody></table></div>)}
                 </div>
-                <div className="response-footer"><span className={`connection-dot ${sample ? 'connected' : ''}`} />{sample ? 'Response received' : 'Waiting for response'}<span className="response-footer-note">Read-only REST API</span></div>
+                <div className="response-footer"><span className={`connection-dot ${sample ? 'connected' : ''}`} />{sample ? 'Response received' : 'Waiting for response'}<span className="response-footer-note">{mode === 'demo' ? 'Read-only REST API' : 'Writable REST API'}</span></div>
               </>}
             </section>
           </div>
-          <section className="reference-bar" aria-label="Schema quick reference"><span className="reference-title">FIELD TYPES</span><code>uuid</code><code>person</code><code>email</code><code>money</code><code>datetime</code><code>enum</code><code>ref(resource.id)</code><a href={`${docsBase}/docs`} target="_blank" rel="noreferrer">View API reference ↗</a></section>
+          <section className="reference-bar" aria-label="Schema quick reference"><span className="reference-title">FIELD TYPES</span><code>uuid</code><code>person</code><code>email</code><code>money</code><code>datetime</code><code>enum</code><code>phone</code><code>url</code><code>ref(resource.id)</code><a href={`${docsBase}/docs`} target="_blank" rel="noreferrer">View API reference ↗</a></section>
           <details className="admin-panel" onToggle={(event) => { if (!event.currentTarget.open) setAdminToken(''); }}><summary>Admin publishing</summary><p>Replaces the shared demo for all visitors. Token stays in memory and is cleared on submission or close.</p><form onSubmit={publishDemo}><label htmlFor="admin-token">Admin token</label><input id="admin-token" type="password" autoComplete="off" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /><button type="submit" disabled={busy || !adminToken}>Publish shared demo</button><button type="button" onClick={() => setAdminToken('')}>Clear token</button></form></details>
           <footer><div className="footer-meta"><span><img src="/logo.svg" width="16" height="16" alt="" /> Fake data. Real progress.</span><span>In-memory <i /> Resets on restart <i /> Synthetic data only</span></div><CreatorAttribution /></footer>
         </main>

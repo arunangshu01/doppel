@@ -1,3 +1,5 @@
+import uuid as uuid_mod
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -368,3 +370,107 @@ def test_generation_does_not_queue_behind_busy_worker(client):
 
 def test_unknown_session_does_not_expose_demo(client):
     assert client.get(f"{P}/playgrounds/unknown/stores").status_code == 404
+
+
+@pytest.fixture
+def writable(client):
+    client.app.state.abuse.client_limits['write'] = 100
+    client.app.state.abuse.playground_limits['write'] = 100
+    manifest = create(client)
+    return client, manifest["base_path"]
+
+
+def test_visitor_write_endpoints(writable):
+    client, base = writable
+    schema = {"seed": 12, "resources": {"users": {"count": 2, "fields": {
+        "id": "uuid", "name": "person", "age": "int"}}, "orders": {"count": 2, "fields": {
+        "id": "uuid", "user_id": "ref(users.id)", "total": "money"}}}}
+    assert client.put(base, json=schema).status_code == 200
+    user = client.get(f"{base}/users").json()["data"][0]
+
+    created = client.post(f"{base}/orders", json={"user_id": user["id"], "total": 9.99})
+    assert created.status_code == 201
+    row = created.json()
+    assert uuid_mod.UUID(row["id"])
+    assert client.get(f"{base}/orders").json()["total"] == 3
+    assert row in client.get(f"{base}/orders", params={"user_id": user["id"]}).json()["data"]
+
+    replaced = client.put(f'{base}/orders/{row["id"]}', json={"user_id": user["id"], "total": 1.5})
+    assert replaced.status_code == 200 and replaced.json()["total"] == 1.5
+    assert client.put(f"{base}/orders/missing", json={"user_id": user["id"], "total": 1}).status_code == 404
+    assert client.put(f'{base}/orders/{row["id"]}', json={"id": "forged", "user_id": user["id"], "total": 1}).status_code == 422
+
+    deleted = client.delete(f'{base}/orders/{row["id"]}')
+    assert deleted.status_code == 200 and deleted.json()["id"] == row["id"]
+    assert client.delete(f'{base}/orders/{row["id"]}').status_code == 404
+    assert client.get(f'{base}/orders/{row["id"]}').status_code == 404
+
+
+def test_write_validation(writable):
+    client, base = writable
+    user = client.get(f"{base}/users").json()["data"][0]
+    for body, fragment in [
+        ({"name": "Ada"}, "Missing fields"),
+        ({"name": "Ada", "age": 30, "active": True, "extra": 1}, "Unknown fields"),
+        ({"name": 5, "age": 30, "active": True}, "must be a string"),
+        ({"name": "Ada", "age": True, "active": True}, "must be an integer"),
+        ({"name": "Ada", "age": 30, "active": True, "id": "forged"}, "must not be supplied"),
+    ]:
+        response = client.post(f"{base}/users", json=body)
+        assert response.status_code == 422, response.text
+        assert fragment in response.json()["detail"]
+    assert client.get(f"{base}/users").json()["total"] == 8
+
+
+def test_write_ref_and_constraint_validation(client):
+    client.app.state.abuse.client_limits['write'] = 100
+    client.app.state.abuse.playground_limits['write'] = 100
+    schema = {"resources": {"users": {"count": 2, "fields": {"id": "uuid"}},
+                            "orders": {"count": 2, "fields": {
+                                "id": "uuid", "user_id": "ref(users.id)",
+                                "total": {"type": "money", "min": 1, "max": 10},
+                                "kind": {"type": "enum", "values": ["a", "b"]}}}}}
+    base = client.post(f"{P}/playgrounds", json=schema).json()["base_path"]
+    user = client.get(f"{base}/users").json()["data"][0]
+    valid = {"user_id": user["id"], "total": 5, "kind": "a"}
+    assert client.post(f"{base}/orders", json=valid).status_code == 201
+    for body in [{"user_id": "missing", "total": 5, "kind": "a"},
+                 {**valid, "total": 50}, {**valid, "total": 5.105}, {**valid, "kind": "z"}]:
+        assert client.post(f"{base}/orders", json=body).status_code == 422, body
+    assert client.get(f"{base}/orders").json()["total"] == 3
+
+
+def test_writes_count_against_playground_write_budget(client):
+    base = create(client)["base_path"]
+    user = client.get(f"{base}/users").json()["data"][0]
+    body = {"name": "Ada", "age": 30, "active": True}
+    assert client.post(f"{base}/users", json=body).status_code == 201
+    assert client.put(f'{base}/users/{user["id"]}', json=body).status_code == 200
+    assert client.delete(f'{base}/users/{user["id"]}').status_code == 200
+    response = client.post(f"{base}/users", json=body)
+    assert response.status_code == 429 and "retry-after" in response.headers
+
+
+def test_shared_demo_stays_read_only(client):
+    row = client.get(f"{P}/stores").json()["data"][0]
+    assert client.post(f"{P}/stores", json={}).status_code == 405
+    assert client.put(f'{P}/stores/{row["id"]}', json={}).status_code == 405
+    assert client.delete(f'{P}/stores/{row["id"]}').status_code == 405
+    spec = client.get(f"{P}/openapi.json").json()
+    assert sorted(spec["paths"]["/stores"].keys()) == ["get"]
+
+
+def test_write_routes_in_dataset_openapi(writable):
+    client, base = writable
+    spec = client.get(f"{base}/openapi.json").json()
+    assert sorted(spec["paths"]["/users"].keys()) == ["get", "post"]
+    assert sorted(spec["paths"]["/users/{id}"].keys()) == ["delete", "get", "put"]
+
+
+def test_simulation_params_rejected_on_writes(writable):
+    client, base = writable
+    body = {"name": "Ada", "age": 30, "active": True}
+    assert client.post(f"{base}/users?_status=500", json=body).status_code == 422
+    user = client.get(f"{base}/users").json()["data"][0]
+    assert client.put(f'{base}/users/{user["id"]}?_delay_ms=5', json=body).status_code == 422
+    assert client.delete(f'{base}/users/{user["id"]}?_empty=true').status_code == 422

@@ -238,6 +238,15 @@ test('switches to JSON and copies a usable cURL request', async () => {
   expect(screen.getByRole('status')).toHaveTextContent('cURL copied');
 });
 
+test('copies TypeScript interfaces for the current dataset', async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('Ada Lovelace');
+  await user.click(screen.getByRole('button', { name: 'Copy TypeScript' }));
+  expect(await navigator.clipboard.readText()).toBe('export interface Users {\n  id: string;\n  name: string;\n}');
+  expect(screen.getByRole('status')).toHaveTextContent('TypeScript interfaces copied');
+});
+
 test('loads schema, publishes it, and previews live endpoints', async () => {
   const user = userEvent.setup();
   render(<App />);

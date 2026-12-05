@@ -61,7 +61,7 @@ class AbuseLimits:
 
     def admit(self, scope, identity):
         now = self.now()
-        category = 'write' if scope['method'] in {'POST', 'PUT'} else 'read'
+        category = 'write' if scope['method'] in {'POST', 'PUT', 'DELETE'} else 'read'
         if scope['path'] == f'{API_PREFIX}/health' and scope['method'] in {'GET', 'HEAD'}:
             category = 'health'
         retry = self.take(self.global_windows[category], self.global_limits[category], now)
