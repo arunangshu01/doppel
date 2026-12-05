@@ -33,7 +33,7 @@ Python 3.12 + FastAPI, React + Vite, and Faker. Local development needs no datab
 - TypeScript interface export per dataset for typed API clients.
 - Retail, SaaS users/projects/tasks, blog authors/posts/comments, and e-commerce customers/products/orders starter templates.
 - Resource navigation, Table/JSON views, pagination/filter/sort controls, cURL copying with the applied request parameters, and TypeScript interface copying for the selected dataset.
-- JSON formatting, schema downloads, and local JSON import (up to 128 KiB); imports and template/locale changes stay drafts until generation succeeds.
+- JSON formatting, schema downloads, local JSON import, and OpenAPI 3 JSON import (up to 128 KiB); imports and template/locale changes stay drafts until generation succeeds. OpenAPI imports convert collection paths and JSON object schemas into a best-effort draft with warnings for unsupported constructs (oneOf/anyOf/allOf, object references, nested types, YAML).
 - Numeric and date constraints with five supported Faker locales, retaining deterministic generation.
 - Bounded request-only delay, HTTP error, and empty-list simulation, without changing stored data.
 - Responsive creator attribution with accessible GitHub and email icon links.
@@ -93,7 +93,7 @@ While the JavaScript bundle downloads, `index.html` shows a static logo screen. 
 ### Playground workflow
 
 1. The UI opens the public demo and previews its resources without creating a playground.
-2. Edit the JSON, use **Import schema** to restore a downloaded file, or choose a **Starter template** and load it. **Format JSON** only formats the editor.
+2. Edit the JSON, use **Import schema** to restore a downloaded file, use **Import OpenAPI** to draft a schema from an OpenAPI 3 JSON document, or choose a **Starter template** and load it. **Format JSON** only formats the editor.
 3. Set the seed, locale, counts, and optional field constraints, then select **Generate API**. The editor shows draft rows and cells; visitor playgrounds are limited to 20000 cells. Generation creates your own playground, not a replacement for the public demo.
 4. Select a resource and inspect **Table** or **JSON** responses. Use **Request query** to set page/size, sorting, and an exact-match filter, then **Apply query**. The default preview shows five rows. **Copy cURL** and the endpoint link use the applied query; **Copy TypeScript** copies interface types for the selected dataset; **API docs** describes the selected dataset. Expand **Simulate a response** for request-only delay, empty-list, and HTTP error controls.
 5. Use **Public demo** and **My playground** to switch previews. Editor changes do not affect a published dataset until generation succeeds.
