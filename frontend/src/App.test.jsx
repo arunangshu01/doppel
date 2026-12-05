@@ -172,6 +172,40 @@ test('rejects malformed and oversized imports without replacing the editor', asy
   expect(screen.getByLabelText('Schema JSON')).toHaveValue(original);
 });
 
+test('imports an OpenAPI document as a schema draft with warnings', async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('Ada Lovelace');
+  const spec = {
+    openapi: '3.0.0',
+    paths: {
+      '/users': { get: { responses: { 200: { content: { 'application/json': { schema: { type: 'array', items: { $ref: '#/components/schemas/User' } } } } } } } },
+      '/users/{id}': { get: { responses: { 200: { content: { 'application/json': { schema: { $ref: '#/components/schemas/User' } } } } } } },
+      '/orders': { get: { responses: { 200: { content: { 'application/json': { schema: { type: 'array', items: { $ref: '#/components/schemas/Order' } } } } } } } },
+    },
+    components: { schemas: {
+      User: { type: 'object', properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' }, role: { type: 'string', enum: ['a', 'b'] } } },
+      Order: { type: 'object', properties: { id: { type: 'string', format: 'uuid' }, user_id: { type: 'string', format: 'uuid' }, total: { type: 'number' } } },
+    } },
+  };
+  await user.upload(screen.getByLabelText('Import OpenAPI'), new File([JSON.stringify(spec)], 'api.json', { type: 'application/json' }));
+  await waitFor(() => expect(screen.getByLabelText('Schema JSON').value).toContain('"orders"'));
+  const draft = JSON.parse(screen.getByLabelText('Schema JSON').value);
+  expect(draft.resources.users.fields.role).toEqual({ type: 'enum', values: ['a', 'b'] });
+  expect(draft.resources.orders.fields.user_id).toBe('ref(users.id)');
+  expect(screen.getByRole('status')).toHaveTextContent('OpenAPI imported as a draft');
+});
+
+test('rejects non-OpenAPI and oversized imports', async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('Ada Lovelace');
+  await user.upload(screen.getByLabelText('Import OpenAPI'), new File(['{"swagger":"2.0"}'], 'old.json', { type: 'application/json' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('OpenAPI 3');
+  await user.upload(screen.getByLabelText('Import OpenAPI'), new File(['x'.repeat(131073)], 'big.json', { type: 'application/json' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('128 KiB');
+});
+
 test('persists an explicit dark theme and restores it on remount', async () => {
   const user = userEvent.setup();
   const { unmount } = render(<App />);
@@ -236,6 +270,15 @@ test('switches to JSON and copies a usable cURL request', async () => {
   await user.click(screen.getByRole('button', { name: 'Copy cURL' }));
   expect(await navigator.clipboard.readText()).toBe("curl 'http://localhost/doppel/api/v1/playgrounds/session-a/users?limit=5'");
   expect(screen.getByRole('status')).toHaveTextContent('cURL copied');
+});
+
+test('copies TypeScript interfaces for the current dataset', async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText('Ada Lovelace');
+  await user.click(screen.getByRole('button', { name: 'Copy TypeScript' }));
+  expect(await navigator.clipboard.readText()).toBe('export interface Users {\n  id: string;\n  name: string;\n}');
+  expect(screen.getByRole('status')).toHaveTextContent('TypeScript interfaces copied');
 });
 
 test('loads schema, publishes it, and previews live endpoints', async () => {

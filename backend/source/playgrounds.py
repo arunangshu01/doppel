@@ -32,7 +32,7 @@ def dataset(schema, base_path, session_id=None):
     data = generate(schema)
     app = FastAPI(title="doppel mock API", version="0.1.0")
     for name, rows in data.items():
-        app.include_router(resource_router(name, rows, schema.resources[name].fields))
+        app.include_router(resource_router(name, rows, schema.resources[name].fields, data, writable=session_id is not None))
     manifest = {"seed": schema.seed, "base_path": base_path, "resources": [
         {"name": name, "count": len(rows), "endpoint": f"{base_path}/{name}"} for name, rows in data.items()
     ]}

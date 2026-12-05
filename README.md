@@ -27,11 +27,13 @@ Python 3.12 + FastAPI, React + Vite, and Faker. Local development needs no datab
 
 ## Features and access modes
 
-- Seeded UUID, person, email, date, datetime, money, integer, float, boolean, enum, sentence, and word generators.
+- Seeded UUID, person, email, date, datetime, money, integer, float, boolean, enum, sentence, word, phone, and URL generators.
 - Foreign-key references, pagination, exact-match filtering, sorting, and per-dataset OpenAPI docs.
+- Writable visitor playgrounds: POST/PUT/DELETE on generated resources with schema validation, rate limited, always in memory. The shared demo stays read-only.
+- TypeScript interface export per dataset for typed API clients.
 - Retail, SaaS users/projects/tasks, blog authors/posts/comments, and e-commerce customers/products/orders starter templates.
-- Resource navigation, Table/JSON views, pagination/filter/sort controls, and cURL copying with the applied request parameters.
-- JSON formatting, schema downloads, and local JSON import (up to 128 KiB); imports and template/locale changes stay drafts until generation succeeds.
+- Resource navigation, Table/JSON views, pagination/filter/sort controls, cURL copying with the applied request parameters, and TypeScript interface copying for the selected dataset.
+- JSON formatting, schema downloads, local JSON import, and OpenAPI 3 JSON import (up to 128 KiB); imports and template/locale changes stay drafts until generation succeeds. OpenAPI imports convert collection paths and JSON object schemas into a best-effort draft with warnings for unsupported constructs (oneOf/anyOf/allOf, object references, nested types, YAML).
 - Numeric and date constraints with five supported Faker locales, retaining deterministic generation.
 - Bounded request-only delay, HTTP error, and empty-list simulation, without changing stored data.
 - Responsive creator attribution with accessible GitHub and email icon links.
@@ -40,7 +42,7 @@ Python 3.12 + FastAPI, React + Vite, and Faker. Local development needs no datab
 | Mode | Access | Behavior |
 | --- | --- | --- |
 | Public demo | Anonymous reads | Retail data is available immediately on startup. Visitors cannot replace it through normal generation. |
-| Personal playground | Anonymous, unlisted URL | Generating a schema creates an isolated dataset. Subsequent generation in the same page updates that playground without changing its URL. |
+| Personal playground | Anonymous, unlisted URL | Generating a schema creates an isolated writable dataset. Subsequent generation in the same page updates that playground without changing its URL. |
 | Admin publishing | Bearer token | Explicitly replaces the shared demo for all visitors. Requires confirmation in the UI. |
 
 All data is **in memory, not durable**. Playground URLs are unlisted access links, not authenticated private workspaces. Anyone with a URL can read its schema/data and replace its dataset. Do not enter sensitive data. Playgrounds expire after 30 minutes from creation; updates do not extend the deadline. They may disappear sooner on restart, scale-to-zero, deployment, or revision changes. Download your schema so you can recreate them. Admin-published demo changes also reset to retail on restart.
@@ -91,9 +93,9 @@ While the JavaScript bundle downloads, `index.html` shows a static logo screen. 
 ### Playground workflow
 
 1. The UI opens the public demo and previews its resources without creating a playground.
-2. Edit the JSON, use **Import schema** to restore a downloaded file, or choose a **Starter template** and load it. **Format JSON** only formats the editor.
+2. Edit the JSON, use **Import schema** to restore a downloaded file, use **Import OpenAPI** to draft a schema from an OpenAPI 3 JSON document, or choose a **Starter template** and load it. **Format JSON** only formats the editor.
 3. Set the seed, locale, counts, and optional field constraints, then select **Generate API**. The editor shows draft rows and cells; visitor playgrounds are limited to 20000 cells. Generation creates your own playground, not a replacement for the public demo.
-4. Select a resource and inspect **Table** or **JSON** responses. Use **Request query** to set page/size, sorting, and an exact-match filter, then **Apply query**. The default preview shows five rows. **Copy cURL** and the endpoint link use the applied query; **API docs** describes the selected dataset. Expand **Simulate a response** for request-only delay, empty-list, and HTTP error controls.
+4. Select a resource and inspect **Table** or **JSON** responses. Use **Request query** to set page/size, sorting, and an exact-match filter, then **Apply query**. The default preview shows five rows. **Copy cURL** and the endpoint link use the applied query; **Copy TypeScript** copies interface types for the selected dataset; **API docs** describes the selected dataset. Expand **Simulate a response** for request-only delay, empty-list, and HTTP error controls.
 5. Use **Public demo** and **My playground** to switch previews. Editor changes do not affect a published dataset until generation succeeds.
 6. Use **Download schema** before leaving or sharing the endpoint. Reloading the page returns to the public demo; playground URLs are not automatically restored from browser storage.
 7. For admin publishing, open **Admin publishing**, enter the token, select **Publish shared demo**, and confirm replacement. The token is never included in the frontend build or saved in browser storage. It is cleared on submission, panel close, or **Clear token**. Missing backend configuration disables admin publishing; it does not disable visitor generation.
@@ -172,6 +174,8 @@ Every resource requires a UUID `id`. `count` defaults to 20 and `seed` to 42. Ty
 | `enum` | One of the required, non-empty string values; each string is at most 128 characters |
 | `sentence` | Short sentence |
 | `word` | Word |
+| `phone` | Phone number |
+| `url` | URL |
 | `ref(resource.field)` | A value from the target field |
 
 The same schema and seed reproduce data with the same dependency versions. Fixed date bounds avoid dependence on the current clock. Forward, self, and mutual resource references work when each reference chain ultimately resolves to a concrete field. Transaction amounts are independent synthetic values, not calculated SKU totals.
@@ -202,8 +206,8 @@ Date bounds use fixed ISO values between 1900 and 2100. Missing date bounds defa
 - Visitor playgrounds are additionally limited to 20000 cells each.
 - Each process holds at most 20 visitor playgrounds and 200000 visitor cells total, separate from the shared demo.
 - Generation runs off the event loop with at most one active operation and no waiting generation queue. Busy generation returns 429 with `Retry-After: 1`. The existing generation budget remains 12 attempts/minute per process across visitor generation and authorized admin publishing; capacity checks can reject work before consuming it.
-- Shared request budgets allow 600 ordinary API requests/minute and 60 POST/PUT attempts/minute per process. `/health` has a separate 60-request/minute reserve so ordinary read saturation does not consume the health budget.
-- Each fairness identifier allows 120 reads and 3 POST/PUT attempts per minute. Each visitor playground additionally allows 240 reads and 3 writes per minute, shared across callers. Invalid schema/auth attempts consume the request budget too.
+- Shared request budgets allow 600 ordinary API requests/minute and 60 POST/PUT/DELETE attempts/minute per process. `/health` has a separate 60-request/minute reserve so ordinary read saturation does not consume the health budget.
+- Each fairness identifier allows 120 reads and 3 POST/PUT/DELETE attempts per minute. Each visitor playground additionally allows 240 reads and 3 writes per minute, shared across callers. Invalid schema/auth attempts consume the request budget too.
 - Limiter state is capped at 2048 active budget entries, with idle entries pruned after 60 seconds. New entries fail closed with 429 when full. Quotas use rolling 60-second windows and real 429s include a positive `Retry-After`; the UI displays this delay without automatic retries.
 - Full playground capacity returns 503; expired or unknown IDs return 404. Expired entries are pruned lazily on playground operations, without a background task keeping Cloud Run active.
 - POST/PUT request bodies are capped at 128 KiB, including streamed bodies, with a 5-second upload deadline before JSON parsing. Oversized bodies return 413; slow uploads return 408. URLs are limited to 8 KiB and request headers to 16 KiB, returning 414 and 431 respectively.
@@ -235,6 +239,9 @@ At the shared base `/doppel/api/v1` or a visitor base `/doppel/api/v1/playground
 
 - `GET /{resource}` returns `{"data":[...],"total":100,"page":1,"limit":20}`.
 - `GET /{resource}/{id}` returns a row or 404.
+- On visitor playground bases only, `POST /{resource}` creates a row (201) with a server-generated UUID `id`; `PUT /{resource}/{id}` fully replaces a row (200); `DELETE /{resource}/{id}` removes a row and returns it (200). Unknown ids return 404. The shared demo base keeps these routes read-only with 405.
+- Write bodies are validated against the schema: unknown or missing fields, wrong types, constraint violations, forged `id` values, and `ref` fields pointing at missing target rows all return 422. A `PUT` body may omit `id` or repeat the path id.
+- Writes are reflected in subsequent list/item reads, including filtering, sorting, and pagination, and appear in the dataset's OpenAPI documentation.
 - `page` starts at 1; `limit` defaults to 20 and is capped at 1000.
 - Exact-match filters combine with AND, for example `?status=completed&store_id=...`; boolean filters use `true`/`false`.
 - `sort=field&order=asc|desc` sorts native values before pagination. Unknown filter/sort fields return 400; invalid pagination/order returns 422.
@@ -253,7 +260,7 @@ In the response explorer, expand **Simulate a response**, choose controls, and s
 - `_delay_ms=0..3000` delays a resource list or item response asynchronously. At most four delayed requests run concurrently per process, shared across demo and visitor datasets. Overflow returns 429 with `Retry-After: 1`; ordinary undelayed reads remain available.
 - `_status=200|400|401|403|404|429|500|503` selects the response status. Non-200 simulation returns a JSON body with `simulated: true` and an `X-Doppel-Simulated` header. Other statuses are rejected.
 - `_empty=true` makes a list return an empty `data` array and total 0. It does not delete rows. This option applies only to resource lists, not item lookups.
-- Delay precedes a simulated error; a selected error takes precedence over an empty list. Normal queries without these options retain their original behavior.
+- Delay precedes a simulated error; a selected error takes precedence over an empty list. Normal queries without these options retain their original behavior. These parameters are read-only: write routes reject them with 422.
 
 For example, append `?_delay_ms=500&_status=503` to a resource URL to test a delayed service failure, or `?_empty=true` to test an empty list. These options appear in dataset OpenAPI documentation. They do not simulate network disconnection, bypass resource/session existence checks, or provide comprehensive rate limiting. Delays keep requests in flight and can incur runtime costs even though bounded.
 
@@ -604,7 +611,7 @@ firebase.json          Hosting, caching, and Cloud Run rewrite
 
 ## Scope
 
-Resource endpoints are read-only. The anonymous playground model is ephemeral, capacity-bounded, and unlisted, not account-based tenant isolation or durable hosting. Persistent APIs, user accounts, database storage, write endpoints, distributed rate limits, and stronger abuse controls are not implemented. The deployment status and live endpoint are recorded above; passing local tests alone does not establish cloud deployment or browser behavior.
+Visitor playground resource endpoints accept writes; the shared demo stays read-only. The anonymous playground model is ephemeral, capacity-bounded, and unlisted, not account-based tenant isolation or durable hosting. Persistent APIs, user accounts, database storage, distributed rate limits, and stronger abuse controls are not implemented. The deployment status and live endpoint are recorded above; passing local tests alone does not establish cloud deployment or browser behavior.
 
 ## License
 

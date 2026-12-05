@@ -29,6 +29,167 @@ async function request(url, options, client) {
   return body;
 }
 
+const TS_TYPES = { uuid: 'string', person: 'string', email: 'string', date: 'string', datetime: 'string', sentence: 'string', word: 'string', phone: 'string', url: 'string', int: 'number', float: 'number', money: 'number', bool: 'boolean' };
+
+function typescriptInterfaces(schema) {
+  const pascal = (name) => name.split('_').map((part) => part[0].toUpperCase() + part.slice(1)).join('');
+  const fieldType = (spec) => {
+    const normalized = typeof spec === 'string'
+      ? (() => { const ref = /^ref\([a-z][a-z0-9_]{0,47}\.[a-z][a-z0-9_]{0,47}\)$/.exec(spec); return ref ? { type: 'ref' } : { type: spec }; })()
+      : spec;
+    if (normalized.type === 'enum') return normalized.values.map((value) => JSON.stringify(value)).join(' | ');
+    if (normalized.type === 'ref') return 'string';
+    return TS_TYPES[normalized.type] || 'unknown';
+  };
+  return Object.entries(schema.resources).map(([name, resource]) =>
+    `export interface ${pascal(name)} {\n${Object.entries(resource.fields).map(([field, spec]) => `  ${field}: ${fieldType(spec)};`).join('\n')}\n}`
+  ).join('\n\n');
+}
+
+const DOPPEL_RESERVED = new Set(['api', 'docs', 'redoc', 'openapi', 'health', 'schema', 'templates', 'playgrounds', 'demo']);
+const DOPPEL_QUERY_FIELDS = new Set(['page', 'limit', 'sort', 'order']);
+
+function normalizeName(raw, fallback, reserved, warnings, taken) {
+  let name = String(raw).toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '').replace(/_{2,}/g, '_').slice(0, 48);
+  if (!/^[a-z]/.test(name)) name = `r_${name}`.slice(0, 48);
+  if (!name || reserved.has(name)) {
+    warnings.push(`Skipped ${raw}: "${name || raw}" is a reserved or unusable name.`);
+    return null;
+  }
+  while (taken.has(name)) name = `${name}_x`.slice(0, 48);
+  taken.add(name);
+  return name;
+}
+
+function resolveRef(node, components, depth = 0) {
+  if (depth > 8 || !node || typeof node !== 'object') return node;
+  const ref = node.$ref;
+  if (typeof ref !== 'string') return node;
+  const match = /^#\/components\/schemas\/(.+)$/.exec(ref);
+  if (!match) return node;
+  return resolveRef(components[match[1]] || node, components, depth + 1);
+}
+
+function refResourceName(node) {
+  const match = /^#\/components\/schemas\/(.+)$/.exec(node?.$ref || '');
+  return match ? match[1] : null;
+}
+
+function findResource(key, resourceNames) {
+  const k = key.toLowerCase();
+  return resourceNames.get(k) || resourceNames.get(`${k}s`) || resourceNames.get(k.replace(/s$/, '')) || null;
+}
+
+function propertyToField(propName, prop, components, resourceNames, warnings) {
+  const raw = prop && typeof prop === 'object' ? prop : {};
+  let schema = raw;
+  for (const combiner of ['oneOf', 'anyOf', 'allOf']) {
+    if (Array.isArray(schema[combiner])) {
+      warnings.push(`Field ${propName}: ${combiner} is not supported; used the first option.`);
+      schema = schema[combiner][0] || {};
+    }
+  }
+  const refTarget = refResourceName(schema);
+  const refResource = refTarget && findResource(refTarget, resourceNames);
+  if (refResource) return { type: 'ref', target: `${refResource}.id` };
+  schema = resolveRef(schema, components);
+  if (refResourceName(raw)) {
+    warnings.push(`Field ${propName}: object references are not supported; used "word".`);
+    return { type: 'word' };
+  }
+  const suffix = /(.+)_id$/.exec(propName);
+  const suffixResource = suffix && findResource(suffix[1], resourceNames);
+  if (suffixResource) return { type: 'ref', target: `${suffixResource}.id` };
+  if (schema.enum && Array.isArray(schema.enum)) {
+    const values = schema.enum.filter((value) => typeof value === 'string');
+    if (values.length && values.length <= 100 && values.every((value) => value.length <= 128)) return { type: 'enum', values };
+    warnings.push(`Field ${propName}: enum values are unusable; used "word".`);
+    return { type: 'word' };
+  }
+  switch (schema.type) {
+    case 'string':
+      return { type: { uuid: 'uuid', email: 'email', date: 'date', 'date-time': 'datetime', uri: 'url', url: 'url', hostname: 'url' }[schema.format] || 'sentence' };
+    case 'integer': {
+      const field = { type: 'int' };
+      if (Number.isFinite(schema.minimum)) field.min = schema.minimum;
+      if (Number.isFinite(schema.maximum)) field.max = schema.maximum;
+      return field;
+    }
+    case 'number':
+      return { type: 'float' };
+    case 'boolean':
+      return { type: 'bool' };
+    case 'array':
+    case 'object':
+    default:
+      warnings.push(`Field ${propName}: type "${schema.type || 'unknown'}" is not supported; used "word".`);
+      return { type: 'word' };
+  }
+}
+
+function responseSchema(operation, components) {
+  for (const code of ['200', '201', 'default']) {
+    const content = operation?.responses?.[code]?.content;
+    const schema = resolveRef(content?.['application/json']?.schema, components);
+    if (schema) return schema.type === 'array' ? resolveRef(schema.items, components) : schema;
+  }
+  const body = resolveRef(operation?.requestBody?.content?.['application/json']?.schema, components);
+  return body || null;
+}
+
+function openapiToSchema(spec) {
+  if (!spec || typeof spec !== 'object' || !/^3\./.test(spec.openapi || '')) {
+    throw new Error('Import an OpenAPI 3 JSON document.');
+  }
+  const paths = spec.paths && typeof spec.paths === 'object' ? spec.paths : {};
+  const components = spec.components?.schemas || {};
+  const warnings = [];
+  const taken = new Set();
+  const candidates = [];
+  for (const [path, item] of Object.entries(paths)) {
+    const segments = path.split('/').filter(Boolean);
+    const last = segments[segments.length - 1] || '';
+    if (!last || last.includes('{')) continue;
+    const operation = item?.get || item?.post;
+    const schema = responseSchema(operation, components);
+    if (!schema || schema.type !== 'object' || !schema.properties) {
+      if (operation) warnings.push(`Skipped ${path}: no JSON object schema found.`);
+      continue;
+    }
+    candidates.push({ path, name: last, schema });
+    if (candidates.length === 20) {
+      warnings.push('Only the first 20 collections were imported.');
+      break;
+    }
+  }
+  if (!candidates.length) throw new Error('No importable resources found in this OpenAPI document.');
+  for (const candidate of candidates) {
+    candidate.resource = normalizeName(candidate.name, 'resource', DOPPEL_RESERVED, warnings, taken) || candidate.name;
+  }
+  const resourceNames = new Map();
+  for (const { name, resource } of candidates) resourceNames.set(name.toLowerCase(), resource);
+  const resources = {};
+  for (const { resource, schema } of candidates) {
+    const fieldNames = new Set(['id']);
+    const fields = { id: 'uuid' };
+    if (!schema.properties.id) warnings.push(`Resource ${resource}: added a generated uuid "id" field.`);
+    for (const [propName, prop] of Object.entries(schema.properties)) {
+      if (Object.keys(fields).length >= 50) {
+        warnings.push(`Resource ${resource}: fields beyond 50 were skipped.`);
+        break;
+      }
+      if (propName === 'id') continue;
+      const fieldName = normalizeName(propName, 'field', DOPPEL_QUERY_FIELDS, warnings, fieldNames);
+      if (!fieldName) continue;
+      const specObj = propertyToField(propName, prop, components, resourceNames, warnings);
+      fields[fieldName] = specObj.type === 'ref' ? `ref(${specObj.target})` : (Object.keys(specObj).length === 1 ? specObj.type : specObj);
+    }
+    resources[resource] = { count: 20, fields };
+  }
+  if (!Object.keys(resources).length) throw new Error('No importable resources found in this OpenAPI document.');
+  return { draft: { seed: 42, resources }, warnings };
+}
+
 function schemaStats(editor) {
   try {
     const schema = JSON.parse(editor);
@@ -245,18 +406,24 @@ export default function App({ apiBase = '/doppel/api/v1' }) {
     setQueryRun((value) => value + 1);
   }
 
+  async function readUpload(input, limit, label) {
+    const file = input.files?.[0];
+    if (!file) return null;
+    if (file.size > limit) throw new Error(`${label} files must be at most ${Math.round(limit / 1024)} KiB.`);
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error(`Unable to read this ${label} file.`));
+      reader.readAsText(file);
+    });
+  }
+
   async function importSchema(event) {
     const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
+    if (!input.files?.[0]) return;
     try {
-      if (file.size > 131072) throw new Error('Schema files must be at most 128 KiB.');
-      const text = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error('Unable to read this schema file.'));
-        reader.readAsText(file);
-      });
+      const text = await readUpload(input, 131072, 'Schema');
+      if (text === null) return;
       let schema;
       try { schema = JSON.parse(text); } catch { throw new Error('Import a valid JSON schema file.'); }
       if (!schema || typeof schema !== 'object' || !schema.resources || typeof schema.resources !== 'object' || Array.isArray(schema.resources) || !Object.keys(schema.resources).length) {
@@ -269,6 +436,36 @@ export default function App({ apiBase = '/doppel/api/v1' }) {
       setError(err.message);
     } finally {
       input.value = '';
+    }
+  }
+
+  async function importOpenapi(event) {
+    const input = event.currentTarget;
+    if (!input.files?.[0]) return;
+    try {
+      const text = await readUpload(input, 131072, 'OpenAPI');
+      if (text === null) return;
+      let spec;
+      try { spec = JSON.parse(text); } catch { throw new Error('Import a valid OpenAPI 3 JSON document. YAML is not supported.'); }
+      const { draft, warnings } = openapiToSchema(spec);
+      setEditor(JSON.stringify(draft, null, 2));
+      setError(warnings.slice(0, 4).join(' '));
+      setNotice(`OpenAPI imported as a draft${warnings.length ? ` with ${warnings.length} warning${warnings.length === 1 ? '' : 's'}` : ''}. Generate API to validate and publish.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      input.value = '';
+    }
+  }
+
+  async function copyTypescript() {
+    try {
+      const schema = mode === 'demo' ? demo?.schema : JSON.parse(published ?? editor);
+      if (!schema?.resources) throw new Error('No dataset schema is available yet.');
+      await navigator.clipboard.writeText(typescriptInterfaces(schema));
+      setNotice('TypeScript interfaces copied');
+    } catch (err) {
+      setError(err.message || 'Clipboard unavailable. Download the schema instead.');
     }
   }
 
@@ -303,7 +500,7 @@ export default function App({ apiBase = '/doppel/api/v1' }) {
           <div className="breadcrumbs">Workspace <span>/</span> <strong>API playground</strong></div>
           <section className="intro"><div><p className="eyebrow">SCHEMA IN. API OUT.</p><h1>Your backend stand-in.</h1><p>Build against real-looking data. Ship before the backend is ready.</p></div><span className="environment"><span className="connection-dot connected" />{mode === 'demo' ? 'Public demo' : 'Isolated playground'}</span></section>
           <div className="workflow-strip"><span><b>01</b> Define a schema</span><span className="workflow-arrow" aria-hidden="true">→</span><span><b>02</b> Generate seeded data</span><span className="workflow-arrow" aria-hidden="true">→</span><span><b>03</b> Build with your API</span><span className="workflow-note">No database. No setup.</span></div>
-          <div className="mode-toolbar"><button type="button" disabled={!demo || busy} aria-pressed={mode === 'demo'} onClick={() => { showManifest(demo, 'demo'); setError(''); }}>Public demo</button><button type="button" disabled={!session || busy} aria-pressed={mode === 'visitor'} onClick={() => { showManifest(session, 'visitor'); setError(''); }}>My playground</button><button type="button" disabled={!editor || busy} onClick={downloadSchema}>Download schema</button><label className="schema-import">Import schema<input className="sr-only" type="file" accept=".json,application/json" disabled={busy} onChange={importSchema} /></label></div>
+          <div className="mode-toolbar"><button type="button" disabled={!demo || busy} aria-pressed={mode === 'demo'} onClick={() => { showManifest(demo, 'demo'); setError(''); }}>Public demo</button><button type="button" disabled={!session || busy} aria-pressed={mode === 'visitor'} onClick={() => { showManifest(session, 'visitor'); setError(''); }}>My playground</button><button type="button" disabled={!editor || busy} onClick={downloadSchema}>Download schema</button><button type="button" disabled={!resources.length || busy} onClick={copyTypescript}>Copy TypeScript</button><label className="schema-import">Import schema<input className="sr-only" type="file" accept=".json,application/json" disabled={busy} onChange={importSchema} /></label><label className="schema-import">Import OpenAPI<input className="sr-only" type="file" accept=".json,application/json" disabled={busy} onChange={importOpenapi} /></label></div>
           <p className="session-warning">{mode === 'demo' ? 'Public demo is read-only. Generate API creates your isolated playground (up to 20,000 cells).' : `Unlisted access link. Expires by ${session ? new Date(session.expires_at).toLocaleTimeString() : 'server restart'}, possibly earlier on server restart or deployment.`} Save your schema. Never enter sensitive data.</p>
           {error && <div role="alert" className="error"><strong>Something needs attention</strong><span>{error}</span></div>}
           <nav className="workspace-jumps" aria-label="Workspace sections"><a href="#schema-editor" aria-label="Jump to schema editor">Schema editor</a><a href="#response-explorer" aria-label="Jump to response explorer">Response explorer</a></nav>
@@ -334,11 +531,11 @@ export default function App({ apiBase = '/doppel/api/v1' }) {
                   {sample?.data.length === 0 && <p className="loading-message">No rows returned. Reset the query to inspect the full dataset.</p>}
                   {sample && (view === 'json' ? <pre className="json-response" aria-label="JSON response" tabIndex="0">{JSON.stringify(sample, null, 2)}</pre> : <div className="table-scroll" role="region" aria-label={`${active} response table`} tabIndex="0"><table><caption className="sr-only">Sample rows from {active}</caption><thead><tr><th scope="col" className="row-number">#</th>{Object.keys(sample.data[0] || {}).map((field) => <th scope="col" key={field}>{field}</th>)}</tr></thead><tbody>{sample.data.map((row, index) => <tr key={row.id}><td className="row-number">{index + 1}</td>{Object.entries(row).map(([field, value]) => <td key={field} title={String(value)}>{String(value)}</td>)}</tr>)}</tbody></table></div>)}
                 </div>
-                <div className="response-footer"><span className={`connection-dot ${sample ? 'connected' : ''}`} />{sample ? 'Response received' : 'Waiting for response'}<span className="response-footer-note">Read-only REST API</span></div>
+                <div className="response-footer"><span className={`connection-dot ${sample ? 'connected' : ''}`} />{sample ? 'Response received' : 'Waiting for response'}<span className="response-footer-note">{mode === 'demo' ? 'Read-only REST API' : 'Writable REST API'}</span></div>
               </>}
             </section>
           </div>
-          <section className="reference-bar" aria-label="Schema quick reference"><span className="reference-title">FIELD TYPES</span><code>uuid</code><code>person</code><code>email</code><code>money</code><code>datetime</code><code>enum</code><code>ref(resource.id)</code><a href={`${docsBase}/docs`} target="_blank" rel="noreferrer">View API reference ↗</a></section>
+          <section className="reference-bar" aria-label="Schema quick reference"><span className="reference-title">FIELD TYPES</span><code>uuid</code><code>person</code><code>email</code><code>money</code><code>datetime</code><code>enum</code><code>phone</code><code>url</code><code>ref(resource.id)</code><a href={`${docsBase}/docs`} target="_blank" rel="noreferrer">View API reference ↗</a></section>
           <details className="admin-panel" onToggle={(event) => { if (!event.currentTarget.open) setAdminToken(''); }}><summary>Admin publishing</summary><p>Replaces the shared demo for all visitors. Token stays in memory and is cleared on submission or close.</p><form onSubmit={publishDemo}><label htmlFor="admin-token">Admin token</label><input id="admin-token" type="password" autoComplete="off" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /><button type="submit" disabled={busy || !adminToken}>Publish shared demo</button><button type="button" onClick={() => setAdminToken('')}>Clear token</button></form></details>
           <footer><div className="footer-meta"><span><img src="/logo.svg" width="16" height="16" alt="" /> Fake data. Real progress.</span><span>In-memory <i /> Resets on restart <i /> Synthetic data only</span></div><CreatorAttribution /></footer>
         </main>

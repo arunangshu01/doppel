@@ -17,7 +17,7 @@ def create_app(admin_token=None):
     app.mount(API_PREFIX, DatasetGateway(app.state.store))
     app.state.abuse = AbuseLimits()
     app.add_middleware(APIGuards, abuse=app.state.abuse)
-    app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST", "PUT"],
+    app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST", "PUT", "DELETE"],
                        allow_headers=["Content-Type", "Authorization", "X-Doppel-Client"], expose_headers=["Retry-After", "X-Doppel-Client"])
     return app
 

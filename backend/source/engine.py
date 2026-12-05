@@ -22,6 +22,8 @@ def generate(schema: SchemaInput) -> dict[str, list[dict]]:
         "bool": fake.pybool,
         "sentence": fake.sentence,
         "word": fake.word,
+        "phone": fake.phone_number,
+        "url": fake.url,
     }
     def value(spec):
         if spec.min is not None or spec.max is not None:
