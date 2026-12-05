@@ -75,11 +75,13 @@ try {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   profile = await mkdtemp(join(tmpdir(), 'doppel-browser-'));
   const binary = process.env.CHROME_BIN || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : process.platform === 'win32' ? join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google/Chrome/Application/chrome.exe') : 'google-chrome');
-  chrome = spawn(binary, ['--headless=new', '--disable-gpu', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const flags = ['--headless=new', '--disable-gpu', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', 'about:blank'];
+  if (process.platform === 'linux') flags.push('--no-sandbox', '--disable-dev-shm-usage', '--disable-software-rasterizer');
+  chrome = spawn(binary, flags, { stdio: ['ignore', 'ignore', 'pipe'] });
   chrome.on('error', error => { spawnError = error; });
   chrome.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16000); });
   let port;
-  for (let attempt = 0; attempt < 300; attempt++) {
+  for (let attempt = 0; attempt < 600; attempt++) {
     if (spawnError) throw new Error(`Cannot start Chrome. Install Chrome or set CHROME_BIN: ${spawnError.message}`);
     if (chrome.exitCode !== null || chrome.signalCode !== null) throw new Error(`Chrome exited: ${stderr}`);
     try { port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]); } catch (error) { if (error.code !== 'ENOENT') throw error; }
